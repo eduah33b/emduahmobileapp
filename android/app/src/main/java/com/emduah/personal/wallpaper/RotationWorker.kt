@@ -22,7 +22,11 @@ class RotationWorker(context: Context, params: WorkerParameters): CoroutineWorke
         val screen = Screen.entries.find { it.key == inputData.getString("screen") } ?: return Result.failure()
         val store = VaultStore(applicationContext)
         val p = store.profile(screen)
-        if (!p.enabled || (screen == Screen.LOCK && !store.separateLock())) return Result.success()
+        val applyWhilePaused = inputData.getBoolean("applyWhilePaused", false)
+        if (isStopped || (!p.enabled && !applyWhilePaused) ||
+            (screen == Screen.LOCK && !store.separateLock())) return Result.success()
+        val requestedRevision = inputData.getString("revision")
+        if (requestedRevision != null && requestedRevision != p.revision) return Result.success()
         val connection = store.connection()
         if (connection.token.isBlank()) return Result.failure()
         if (!RotationNetwork.allowed(applicationContext, p.wifiOnly)) return Result.retry()
@@ -52,7 +56,9 @@ class RotationWorker(context: Context, params: WorkerParameters): CoroutineWorke
             )
             val useLive = if (screen == Screen.LOCK) lockUsesVault else homeUsesVault && (!shared || lockUsesVault)
             if (p.motion) require(useLive) { "Activate MediaVault motion for ${if (shared) "both screens" else screen.key} using the system wallpaper picker first." }
-            if (minimumViews > 0 || (screen == Screen.HOME && store.minimumHomeViews() > 0)) require(useLive) { "Activate live wallpaper to count screen views, including images." }
+            if (!applyWhilePaused && (minimumViews > 0 || (screen == Screen.HOME && store.minimumHomeViews() > 0))) {
+                require(useLive) { "Activate live wallpaper to count screen views, including images." }
+            }
             store.saveCurrent(screen, old.copy(message = "Finding your next wallpaper…"))
             val api = VaultApi(store)
             val selected = api.next(connection, p, old)

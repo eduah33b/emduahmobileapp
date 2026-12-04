@@ -97,19 +97,23 @@ class PersonalViewModel(application: Application): AndroidViewModel(application)
             finally { busy = false }
         }
     }
-    fun save(p: Profile): Boolean {
+    fun save(p: Profile, applyConfiguration: Boolean = false): Boolean {
         return runCatching {
             p.validated()
-            require(!p.enabled || connection.token.isNotBlank()) { "Connect to MediaVault first." }
+            require(!(p.enabled || applyConfiguration) || connection.token.isNotBlank()) { "Connect to MediaVault first." }
             val saved = p.copy(revision = UUID.randomUUID().toString())
             val previous = store.profile(p.screen)
-            if (previous.filters != p.filters || previous.motion != p.motion || previous.maxDownloadMb != p.maxDownloadMb) {
+            if (applyConfiguration && p.copy(revision = previous.revision) == previous) return true
+            val mediaChanged = previous.filters != p.filters || previous.motion != p.motion ||
+                previous.maxDownloadMb != p.maxDownloadMb
+            if (mediaChanged) {
                 store.saveCurrent(p.screen, store.current(p.screen).copy(position = 0, sequenceId = 0))
             }
             store.saveProfile(saved)
-            if (saved.enabled) RotationScheduler.next(getApplication(), saved)
+            if (applyConfiguration) requestConfigurationUpdate(saved)
+            else if (saved.enabled) RotationScheduler.next(getApplication(), saved)
             else RotationScheduler.schedule(getApplication(), saved)
-            notice = if (saved.enabled) "Rotation saved. First update queued; waiting for network and battery conditions." else "Settings saved. Rotation paused."
+            notice = if (applyConfiguration || saved.enabled) "Settings saved. Wallpaper update requested." else "Rotation paused."
             true
         }.getOrElse { notice = it.message ?: "Unable to save settings."; false }
     }
@@ -119,18 +123,36 @@ class PersonalViewModel(application: Application): AndroidViewModel(application)
             val lock = store.profile(Screen.LOCK).copy(enabled = false, revision = UUID.randomUUID().toString())
             store.saveProfile(lock); RotationScheduler.schedule(getApplication(), lock)
         }
-        val home = store.profile(Screen.HOME)
-        store.saveProfile(home.copy(revision = UUID.randomUUID().toString()))
-        if (home.enabled) RotationScheduler.next(getApplication(), store.profile(Screen.HOME))
+        refreshConfiguration(Screen.HOME)
         notice = if (value) "Lock screen override enabled. Configure its media and schedule below." else "Both screens now share the home rotation settings."
     }
     fun next(screen: Screen) {
         val p = store.profile(screen)
         if (!p.enabled) { notice = "Start rotation before requesting the next wallpaper."; return }
-        RotationScheduler.next(getApplication(), p, manual = true)
+        RotationScheduler.next(getApplication(), p, bypassMinimumViews = true)
         notice = "Next wallpaper queued. Network and battery preferences apply."
     }
-    fun updateMinimumLockViews(value: Int) { store.setMinimumLockViews(value) }
-    fun updateMinimumHomeViews(value: Int) { store.setMinimumHomeViews(value) }
+    fun updateMinimumLockViews(value: Int) {
+        if (value == store.minimumLockViews()) return
+        store.setMinimumLockViews(value)
+        refreshConfiguration(if (store.separateLock()) Screen.LOCK else Screen.HOME)
+    }
+
+    fun updateMinimumHomeViews(value: Int) {
+        if (value == store.minimumHomeViews()) return
+        store.setMinimumHomeViews(value)
+        refreshConfiguration(Screen.HOME)
+    }
+
+    private fun refreshConfiguration(screen: Screen) {
+        val profile = store.profile(screen).copy(revision = UUID.randomUUID().toString())
+        store.saveProfile(profile)
+        requestConfigurationUpdate(profile)
+    }
+
+    private fun requestConfigurationUpdate(profile: Profile) {
+        RotationScheduler.next(getApplication(), profile, bypassMinimumViews = true, applyWhilePaused = true)
+    }
+
     override fun onCleared() { store.prefs.unregisterOnSharedPreferenceChangeListener(this) }
 }
