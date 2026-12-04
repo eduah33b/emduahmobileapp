@@ -1,5 +1,6 @@
 import XCTest
 import AppKit
+import AVFoundation
 @testable import EMDuah
 
 final class WallpaperPolicyTests: XCTestCase {
@@ -27,6 +28,123 @@ final class WallpaperPolicyTests: XCTestCase {
             profile.extraJSON = "{\"\(key)\":1}"
             XCTAssertThrowsError(try profile.filters(), key)
         }
+    }
+
+    func testMixedMediaLeavesTypeUnfilteredAndRejectsUnsupportedAssets() throws {
+        var profile = try JSONDecoder().decode(Profile.self, from: JSONEncoder().encode(Profile()))
+        XCTAssertEqual(profile.media, .images)
+        XCTAssertTrue(profile.muteVideo)
+        profile.media = .videos
+        XCTAssertEqual(try profile.filters()["type"] as? String, "video")
+        XCTAssertFalse(profile.media.accepts("image"))
+        profile.media = .both
+        XCTAssertNil(try profile.filters()["type"])
+        XCTAssertTrue(profile.media.accepts("image"))
+        XCTAssertTrue(profile.media.accepts("video"))
+        XCTAssertFalse(profile.media.accepts("unsupported"))
+    }
+
+    func testVideoPreparationProducesPosterAndRejectsCorruptMovie() async throws {
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent()
+        let fixture = root.appendingPathComponent("android/app/src/androidTest/assets/motion-test.mp4")
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        let poster = directory.appendingPathComponent("poster.jpg")
+        let size = try await VideoWallpaper.prepare(fixture, poster: poster)
+        let image = try XCTUnwrap(WallpaperEngine.thumbnail(poster))
+        XCTAssertEqual(image.width, Int(size.width))
+        XCTAssertEqual(image.height, Int(size.height))
+        XCTAssertGreaterThan(image.width, 0)
+
+        let corrupt = directory.appendingPathComponent("corrupt.mp4")
+        let invalidPoster = directory.appendingPathComponent("invalid.jpg")
+        try Data("invalid video".utf8).write(to: corrupt)
+        do {
+            _ = try await VideoWallpaper.prepare(corrupt, poster: invalidPoster)
+            XCTFail("A corrupt movie must be rejected")
+        } catch {
+            XCTAssertFalse(FileManager.default.fileExists(atPath: invalidPoster.path))
+        }
+    }
+
+    func testGIFEncodesBothFramesAndUsesFirstFrameForWallpaperPoster() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let gif = directory.appendingPathComponent("animated.gif")
+        let movie = directory.appendingPathComponent("animated.mov")
+        let poster = directory.appendingPathComponent("poster.jpg")
+        // Two 4×4 frames, red for 50 ms followed by blue for 200 ms.
+        let data = try XCTUnwrap(Data(base64Encoded:
+            "R0lGODlhBAAEAPAAAP8AAAAAACH5BAAFAAAALAAAAAAEAAQAAAIEhI8JBQAh+QQAFAAAACwAAAAABAAEAIAAAP8AAAACBISPCQUAOw=="))
+        try data.write(to: gif)
+        try await VideoWallpaper.encodeGIF(gif, to: movie)
+        let size = try await VideoWallpaper.prepare(movie, poster: poster)
+        XCTAssertEqual(size, CGSize(width: 4, height: 4))
+        let preview = try XCTUnwrap(NSBitmapImageRep(data: Data(contentsOf: poster)))
+        let pixel = try XCTUnwrap(preview.colorAt(x: 0, y: 0)?.usingColorSpace(.deviceRGB))
+        XCTAssertGreaterThan(pixel.redComponent, pixel.blueComponent)
+
+        let asset = AVURLAsset(url: movie)
+        let duration = try await asset.load(.duration)
+        XCTAssertEqual(duration.seconds, 0.25, accuracy: 0.01)
+        let generator = AVAssetImageGenerator(asset: asset)
+        generator.requestedTimeToleranceBefore = .zero
+        generator.requestedTimeToleranceAfter = .zero
+        let second = try await generator.image(at: CMTime(value: 3, timescale: 60)).image
+        let nextPixel = try XCTUnwrap(NSBitmapImageRep(cgImage: second).colorAt(x: 0, y: 0)?.usingColorSpace(.deviceRGB))
+        XCTAssertGreaterThan(nextPixel.blueComponent, nextPixel.redComponent)
+    }
+
+    func testLockScreenSelectsOneAerialAndRejectsMultipleSlots() throws {
+        func choice(_ id: UUID, provider: String = "com.apple.wallpaper.choice.aerials") throws -> [String: Any] {
+            let data = try PropertyListSerialization.data(fromPropertyList: ["assetID": id.uuidString],
+                                                          format: .binary, options: 0)
+            return ["Provider": provider, "Configuration": data]
+        }
+
+        let first = UUID()
+        let second = UUID()
+        let linked: [String: Any] = ["Linked": ["Content": ["Choices": [try choice(first)]]]]
+        let display: [String: Any] = ["Idle": ["Content": ["Choices": [try choice(second)]]]]
+        XCTAssertEqual(try LockScreenWallpaper.selectedSlot(in: [
+            "AllSpacesAndDisplays": linked, "Displays": ["one": display]
+        ]), first)
+        XCTAssertEqual(try LockScreenWallpaper.selectedSlot(in: ["Displays": ["one": display]]), second)
+        XCTAssertThrowsError(try LockScreenWallpaper.selectedSlot(in: ["Displays": ["one": display, "two": linked]]))
+        XCTAssertNil(try LockScreenWallpaper.selectedSlot(in: [
+            "SystemDefault": ["Desktop": ["Content": ["Choices": [try choice(first, provider: "com.apple.wallpaper.choice.image")]]]]
+        ]))
+    }
+
+    func testBundleContainsLoadableScreenSaver() throws {
+        let app = Bundle(for: AppModel.self)
+        let saverURL = try XCTUnwrap(app.url(forResource: "EMDuah", withExtension: "saver"))
+        let saver = try XCTUnwrap(Bundle(url: saverURL))
+        try saver.loadAndReturnError()
+        XCTAssertNotNil(saver.principalClass)
+    }
+
+    func testLockScreenPreparationAcceptsVideoAndStillImage() async throws {
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent()
+        let fixture = root.appendingPathComponent("android/app/src/androidTest/assets/motion-test.mp4")
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        let clip = directory.appendingPathComponent("lock-video.mov")
+        try await LockScreenWallpaper.prepare(fixture, isVideo: true, output: clip)
+        let poster = directory.appendingPathComponent("poster.jpg")
+        _ = try await VideoWallpaper.prepare(clip, poster: poster)
+
+        let still = directory.appendingPathComponent("lock-still.mov")
+        try await LockScreenWallpaper.prepare(poster, isVideo: false, output: still)
+        let size = try await VideoWallpaper.prepare(still, poster: directory.appendingPathComponent("still.jpg"))
+        XCTAssertEqual(size, CGSize(width: 1920, height: 1080))
     }
 
     func testDateRangesAndLimits() throws {
@@ -239,6 +357,65 @@ final class VaultTransportTests: XCTestCase {
         XCTAssertLessThanOrEqual(try XCTUnwrap(paused.nextAt), Date())
     }
 
+    func testIndependentProfilesSaveTheirOwnFiltersAndCursor() async throws {
+        try keychain.save(credential)
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let storage = try AppStorage(directory: directory)
+        var saved = SavedState()
+        XCTAssertTrue(saved.usesDesktop(.screenSaver))
+        XCTAssertTrue(saved.usesDesktop(.lockScreen))
+        let desktopDeadline = Date().addingTimeInterval(1200)
+        saved.enabled = true
+        saved.nextAt = desktopDeadline
+        saved.screenSaverFollowsDesktop = false
+        saved.lockScreenFollowsDesktop = false
+        let current = CurrentMedia(id: 9, name: "sample", file: "", changedAt: Date(),
+                                   nextPosition: 4, sequenceId: 9)
+        saved.current = current
+        saved.setRotation(SurfaceRotation(profile: Profile(), current: current), for: .screenSaver)
+        saved.setRotation(SurfaceRotation(profile: Profile(), current: current), for: .lockScreen)
+        try storage.save(saved)
+        let api = try VaultAPI(keychain: keychain, configuration: configuration)
+        let model = AppModel(storage: storage, api: api, startServices: false)
+
+        var saver = saved.rotation(.screenSaver).profile
+        saver.path = "water"
+        saver.minutes = 5
+        try await model.saveProfile(saver, for: .screenSaver)
+        var lock = saved.rotation(.lockScreen).profile
+        lock.media = .videos
+        lock.minutes = 45
+        try await model.saveProfile(lock, for: .lockScreen)
+
+        let restored = try storage.load()
+        XCTAssertFalse(restored.usesDesktop(.screenSaver))
+        XCTAssertFalse(restored.usesDesktop(.lockScreen))
+        XCTAssertEqual(restored.rotation(.screenSaver).profile.path, "water")
+        XCTAssertEqual(restored.rotation(.screenSaver).profile.minutes, 5)
+        XCTAssertFalse(restored.rotation(.screenSaver).enabled)
+        XCTAssertLessThanOrEqual(try XCTUnwrap(restored.rotation(.screenSaver).nextAt), Date())
+        XCTAssertEqual(restored.rotation(.lockScreen).profile.media, .videos)
+        XCTAssertEqual(restored.rotation(.lockScreen).profile.minutes, 45)
+        XCTAssertEqual(restored.rotation(.screenSaver).current?.sequenceId, 0)
+        XCTAssertEqual(restored.rotation(.lockScreen).current?.sequenceId, 0)
+        XCTAssertEqual(restored.current?.sequenceId, 9)
+        XCTAssertEqual(restored.nextAt, desktopDeadline)
+    }
+
+    func testLegacyLocalSelectionsRetainSeparateMode() throws {
+        let legacy = """
+        {"profile":\(String(decoding: try JSONEncoder().encode(Profile()), as: UTF8.self)),
+         "enabled":false,"screenSaverFollowsDesktop":false,
+         "lockScreenSlot":"6D6834A4-2F0F-479A-B053-7D4DC5CB8EB7","lockScreenName":"Local video"}
+        """
+        let restored = try JSONDecoder().decode(SavedState.self, from: Data(legacy.utf8))
+        XCTAssertFalse(restored.usesDesktop(.screenSaver))
+        XCTAssertFalse(restored.usesDesktop(.lockScreen))
+        XCTAssertEqual(restored.rotation(.lockScreen).profile, restored.profile)
+        XCTAssertEqual(restored.lockScreenName, "Local video")
+    }
+
     func testLoginUsesMacDeviceNameAndSavesItsOwnSession() async throws {
         let api = try VaultAPI(keychain: keychain, configuration: configuration)
         StubProtocol.handler = { request in
@@ -326,6 +503,29 @@ final class VaultTransportTests: XCTestCase {
             _ = try await api.selection(profile: Profile(), current: nil)
             XCTFail("An incompatible shuffle seed must fail")
         } catch { XCTAssertTrue(error.localizedDescription.contains("shuffle contract")) }
+    }
+
+    func testSelectionAcceptsGIFAsVideoByMIMETypeOrFilename() async throws {
+        try keychain.save(credential)
+        let api = try VaultAPI(keychain: keychain, configuration: configuration)
+        var profile = Profile()
+        profile.media = .videos
+        for (name, mime) in [("wallpaper", "image/gif"), ("wallpaper.GIF", "application/octet-stream")] {
+            StubProtocol.handler = { _ in
+                let json = """
+                    {"data":{"id":1,"name":"\(name)","type":"image","mimeType":"\(mime)",
+                    "downloadUrl":"https://storage.example/a","nextPosition":1,"seed":"mediavault"}}
+                    """
+                return (200, [:], Data(json.utf8))
+            }
+            let selection = try await api.selection(profile: profile, current: nil)
+            XCTAssertTrue(selection.isGIF)
+            XCTAssertEqual(selection.wallpaperType, "video")
+            do {
+                _ = try await api.selection(profile: Profile(), current: nil)
+                XCTFail("Images-only rotation must reject GIFs")
+            } catch { XCTAssertTrue(error.localizedDescription.contains("selected media type")) }
+        }
     }
 
     func testDownloadHasNoAccountCredentialsAndEnforcesUnknownLengthCap() async throws {

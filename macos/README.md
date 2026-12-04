@@ -1,6 +1,6 @@
 # EMDuah for Mac
 
-A native SwiftUI application for macOS 13+, using AppKit to apply MediaVault still images to desktop wallpaper. It shares the Android app's account, session endpoints, filter options, private media downloads, and stable shuffle contract.
+A native SwiftUI application for macOS 13+, with still and video desktop wallpaper from MediaVault. It shares the Android app's account, session endpoints, filter options, private media downloads, and stable shuffle contract.
 
 ## Build and run
 
@@ -22,7 +22,7 @@ Sign in with your existing verified account. The default server is `https://medi
 
 - Home shows the current wallpaper and rotation status. Wallpapers contains the preview and configuration summary. In Configure → Display, choose Dynamic, Fill (Cover), Fit (Contain), Center, or Tile. Dynamic chooses a layout for each display. It tiles small images, centers images close to the display's pixel size, fills when cropping would remove at most 15% of the image, and fits the rest. A layout change applies to the current image while the app fetches the replacement. Tile repeats the image at its prepared pixel size for each connected display.
 - Configure includes bucket, ordering, minimum rating, path search, modified date range, favorites, tag, category, directory, shuffle seed, additional MediaVault JSON filters, interval and download cap.
-- Intervals range from 1 minute to 7 days. The default is 20 minutes and a 120 MiB per-image download cap.
+- Intervals range from 1 minute to 7 days. The default is 20 minutes and a 120 MiB per-file download cap.
 - Account includes signed-in devices, remote revocation, sign-out, and optional launch at login. Password recovery opens the server's canonical web flow. Passwords are cleared from the form on submission and are never saved.
 - The menu bar provides Next, Start/Pause, Open, and Quit. Closing the window leaves the menu bar app running. Quitting stops rotation. Opening the app again resumes its saved schedule, and waking an overdue Mac requests one update.
 
@@ -32,11 +32,23 @@ Saving changes requests a wallpaper immediately, even if automatic rotation is p
 
 ## macOS wallpaper behavior
 
-The first version applies one still image to the active desktop on each currently connected display through `NSWorkspace.setDesktopImageURL`. Images are oriented and converted to JPEG with a maximum dimension of 8192 pixels. New displays join on the next update. Desktop Spaces behavior depends on macOS wallpaper settings. Apple's public API does not offer applying wallpaper to every Space.
+EMDuah applies the still image or a frame from the current video to the active desktop on each currently connected display through `NSWorkspace.setDesktopImageURL`. Images are oriented and converted to JPEG with a maximum dimension of 8192 pixels. New displays join on the next update. Desktop Spaces behavior depends on macOS wallpaper settings. Apple's public API does not offer applying wallpaper to every Space.
 
-Live video wallpaper, independently managed lock-screen wallpaper, and Android's minimum home/lock visit counts require further platform investigation. This version offers desktop still-image rotation.
+Choose **Images**, **Videos**, or **Images and videos** under Configure → Media.
+
+A desktop video loops across connected displays behind the icons. Video is muted by default. When audio is enabled, it plays on one display. Video pauses on lock or sleep, resumes while EMDuah is running, and leaves a still image when EMDuah quits. Tile uses Fit for video. Desktop video playback is separate from the macOS lock screen and screen saver.
 
 Applied images are retained in `~/Library/Application Support/com.emduah.personal.mac/` because inactive Spaces may still reference previous files. The download cap applies to each original download. Applied-image storage can grow over time. Temporary originals are removed after an update. Keep images used by your desktops when cleaning this directory.
+
+## Screen Saver and Lock Screen
+
+Desktop, Screen Saver, and Lock Screen have separate configuration controls on Wallpapers. **Share Desktop configuration** uses the same selected media and rotation schedule as Desktop. Turn it off to configure separate MediaVault filters, interval, download cap, rotation switch, and shuffle position. Separate settings are saved while a destination is sharing.
+
+**Install Screen Saver** installs `EMDuah.saver` in your user Library and opens System Settings. Select EMDuah to activate it. The saver plays its cached media offline, with video muted. EMDuah publishes it in an owner-only directory under `/Users/Shared` so the screen saver process can read it.
+
+On Sonoma and Sequoia, select one downloaded Apple Aerial in Wallpaper Settings. Use **Apply Desktop to Lock Screen** in shared mode or **Next Lock Screen** in separate mode for the initial update. macOS requests administrator authentication to back up the original and let your account write the selected movie file. Later updates use that same file without requesting authorization. An image is prepared as a static clip. **Restore Apple Aerial** restores the original file and its ownership. Select the same Aerial across Spaces and displays if you use more than one.
+
+While EMDuah manages a lock-screen Aerial, it presents desktop media in its own window so wallpaper rotation preserves the system Aerial. When EMDuah quits, macOS shows the selected Aerial's still on the desktop. Lock-screen playback is separate from the screen saver, and is tied to the selected Aerial. If macOS changes that selection, select the Aerial again to see the replacement.
 
 ## Sessions and local data
 

@@ -40,7 +40,45 @@ enum WallpaperLayout: String, Codable, CaseIterable {
     }
 }
 
+enum WallpaperMedia: String, Codable, CaseIterable {
+    case images, videos, both
+
+    var label: String {
+        switch self {
+        case .images: return "Images"
+        case .videos: return "Videos"
+        case .both: return "Images and videos"
+        }
+    }
+
+    var requestType: String? {
+        switch self {
+        case .images: return "image"
+        case .videos: return "video"
+        case .both: return nil
+        }
+    }
+
+    func accepts(_ type: String) -> Bool {
+        (type == "image" || type == "video") && (requestType == nil || type == requestType)
+    }
+}
+
 struct Profile: Codable, Equatable {
+    private var mediaSelection: WallpaperMedia?
+
+    var media: WallpaperMedia {
+        get { mediaSelection ?? .images }
+        set { mediaSelection = newValue == .images ? nil : newValue }
+    }
+
+    private var muted: Bool?
+
+    var muteVideo: Bool {
+        get { muted ?? true }
+        set { muted = newValue ? nil : false }
+    }
+
     private var displayLayout: WallpaperLayout?
 
     var layout: WallpaperLayout {
@@ -99,7 +137,7 @@ struct Profile: Codable, Equatable {
         if let key = json.keys.sorted().first(where: Self.managedKeys.contains) {
             throw AppFailure("Set \(key) using its configuration control.")
         }
-        json["type"] = "image"
+        json["type"] = media.requestType
         json["trash"] = false
         json["max_bytes"] = maxDownloadMB * 1024 * 1024
         json["sort"] = sort
@@ -130,6 +168,29 @@ struct CurrentMedia: Codable {
     var changedAt: Date
     var nextPosition: Int
     var sequenceId: Int64?
+    var videoFile: String?
+    var videoSize: CGSize?
+}
+
+enum WallpaperSurface: String, CaseIterable, Identifiable {
+    case desktop, screenSaver, lockScreen
+
+    var id: Self { self }
+
+    var label: String {
+        switch self {
+        case .desktop: return "Desktop"
+        case .screenSaver: return "Screen Saver"
+        case .lockScreen: return "Lock Screen"
+        }
+    }
+}
+
+struct SurfaceRotation: Codable {
+    var profile: Profile
+    var enabled = false
+    var nextAt: Date?
+    var current: CurrentMedia?
 }
 
 struct SavedState: Codable {
@@ -137,6 +198,50 @@ struct SavedState: Codable {
     var enabled = false
     var nextAt: Date?
     var current: CurrentMedia?
+    var screenSaverFollowsDesktop: Bool?
+    var lockScreenSlot: UUID?
+    var lockScreenName: String?
+    var lockScreenFollowsDesktop: Bool?
+    var saverRotation: SurfaceRotation?
+    var lockRotation: SurfaceRotation?
+
+    func usesDesktop(_ surface: WallpaperSurface) -> Bool {
+        switch surface {
+        case .desktop: return false
+        case .screenSaver: return screenSaverFollowsDesktop ?? true
+        case .lockScreen: return lockScreenFollowsDesktop ?? (lockScreenSlot == nil)
+        }
+    }
+
+    func rotation(_ surface: WallpaperSurface) -> SurfaceRotation {
+        switch surface {
+        case .desktop: return SurfaceRotation(profile: profile, enabled: enabled, nextAt: nextAt, current: current)
+        case .screenSaver: return saverRotation ?? SurfaceRotation(profile: profile)
+        case .lockScreen: return lockRotation ?? SurfaceRotation(profile: profile)
+        }
+    }
+
+    mutating func setRotation(_ rotation: SurfaceRotation, for surface: WallpaperSurface) {
+        switch surface {
+        case .desktop:
+            profile = rotation.profile
+            enabled = rotation.enabled
+            nextAt = rotation.nextAt
+            current = rotation.current
+        case .screenSaver: saverRotation = rotation
+        case .lockScreen: lockRotation = rotation
+        }
+    }
+
+    mutating func pauseAll() {
+        for surface in WallpaperSurface.allCases {
+            var settings = rotation(surface)
+            settings.enabled = false
+            settings.nextAt = nil
+            setRotation(settings, for: surface)
+        }
+    }
+
 }
 
 struct VaultOption: Codable, Identifiable {
@@ -156,8 +261,16 @@ struct Selection: Decodable {
     var name: String
     var type: String
     var downloadUrl: URL
+    var mimeType: String?
     var nextPosition: Int
     var seed: String?
+
+    var isGIF: Bool {
+        (type == "image" || type == "video") &&
+            (mimeType?.lowercased() == "image/gif" || (name as NSString).pathExtension.lowercased() == "gif")
+    }
+
+    var wallpaperType: String { isGIF ? "video" : type }
 }
 
 struct DeviceSession: Decodable, Identifiable {

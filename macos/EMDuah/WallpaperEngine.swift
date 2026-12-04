@@ -3,12 +3,12 @@ import ImageIO
 import UniformTypeIdentifiers
 
 struct WallpaperEngine {
-    static func thumbnail(_ url: URL) -> CGImage? {
+    static func thumbnail(_ url: URL, maxSize: Int = 1600) -> CGImage? {
         guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
         return CGImageSourceCreateThumbnailAtIndex(source, 0, [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
             kCGImageSourceCreateThumbnailWithTransform: true,
-            kCGImageSourceThumbnailMaxPixelSize: 1600
+            kCGImageSourceThumbnailMaxPixelSize: maxSize
         ] as CFDictionary)
     }
 

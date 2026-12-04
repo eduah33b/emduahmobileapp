@@ -19,7 +19,9 @@ struct AppStorage {
     func load() throws -> SavedState {
         guard FileManager.default.fileExists(atPath: stateURL.path) else { return SavedState() }
         let state = try JSONDecoder().decode(SavedState.self, from: Data(contentsOf: stateURL))
-        _ = try state.profile.filters()
+        for surface in WallpaperSurface.allCases {
+            _ = try state.rotation(surface).profile.filters()
+        }
         return state
     }
 

@@ -15,7 +15,7 @@ private enum Destination: String, CaseIterable, Identifiable {
 struct ContentView: View {
     @EnvironmentObject private var model: AppModel
     @State private var destination: Destination? = .home
-    @State private var configuring = false
+    @State private var configuring: WallpaperSurface?
 
     var body: some View {
         Group {
@@ -45,7 +45,7 @@ struct ContentView: View {
                     .toolbar {
                         if model.busy { ProgressView().controlSize(.small) }
                         if destination != .account {
-                            Button { configuring = true } label: { Label("Configure", systemImage: "slider.horizontal.3") }
+                            Button { configuring = .desktop } label: { Label("Configure", systemImage: "slider.horizontal.3") }
                                 .disabled(model.busy)
                         }
                     }
@@ -54,7 +54,9 @@ struct ContentView: View {
                 SignInView()
             }
         }
-        .sheet(isPresented: $configuring) { ProfileEditor(profile: model.state.profile) }
+        .sheet(item: $configuring) { surface in
+            ProfileEditor(profile: model.state.rotation(surface).profile, surface: surface)
+        }
     }
 
     private var home: some View {
@@ -79,7 +81,7 @@ struct ContentView: View {
             VStack(alignment: .leading, spacing: 24) {
                 VStack(alignment: .leading, spacing: 8) {
                     Text("Wallpapers").font(.largeTitle.bold())
-                    Text("Images from your MediaVault, on your Mac.").foregroundStyle(.secondary)
+                    Text("MediaVault images and videos for your Mac.").foregroundStyle(.secondary)
                 }
                 wallpaperCard
                 HStack(alignment: .top, spacing: 36) {
@@ -87,10 +89,73 @@ struct ContentView: View {
                     summary("Download limit", value: "\(model.state.profile.maxDownloadMB) MiB")
                     Spacer()
                 }
-                Text("Applies one image to the active desktop on each connected display. Rotation continues while EMDuah is running, including when this window is closed.")
-                    .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                Button("Configure Wallpapers") { configuring = true }.disabled(model.busy)
+                Button("Configure Wallpapers") { configuring = .desktop }
+                    .disabled(model.busy)
+                Text(model.state.lockScreenSlot == nil
+                     ? "Desktop video plays while EMDuah is running. A still frame stays when you quit."
+                     : "EMDuah presents desktop wallpaper while it runs. macOS retains the selected lock-screen Aerial.")
+                    .font(.callout).foregroundStyle(.secondary)
+                wallpaperDestinations
             }.padding(32).frame(maxWidth: 960)
+        }
+    }
+
+    private var wallpaperDestinations: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            if let notice = model.surfaceNotice {
+                Text(notice).font(.callout).foregroundStyle(.secondary)
+            }
+            GroupBox("Screen Saver") {
+                VStack(alignment: .leading, spacing: 10) {
+                    configurationControls(.screenSaver, name: model.screenSaverName)
+                    Button("Install Screen Saver") { model.installScreenSaver() }
+                }.frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 4)
+            }
+            GroupBox("Lock Screen") {
+                VStack(alignment: .leading, spacing: 10) {
+                    if LockScreenWallpaper.supported {
+                        configurationControls(.lockScreen, name: model.state.lockScreenName)
+                        if model.state.lockScreenSlot == nil {
+                            Text("Select one downloaded Apple Aerial in Wallpaper Settings before the first lock-screen update.")
+                                .font(.callout).foregroundStyle(.secondary)
+                        }
+                        HStack {
+                            if model.state.usesDesktop(.lockScreen) {
+                                Button("Apply Desktop to Lock Screen") { model.setLockScreen(useDesktop: true) }
+                                    .disabled(model.state.current == nil)
+                            }
+                            Button("Wallpaper Settings") { model.openWallpaperSettings() }
+                        }
+                        if model.state.lockScreenSlot != nil {
+                            Button("Restore Apple Aerial") { model.restoreLockScreen() }
+                        }
+                    } else {
+                        Text("Lock-screen Aerial replacement is available on Sonoma and Sequoia.")
+                            .foregroundStyle(.secondary)
+                    }
+                }.frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 4)
+            }
+        }.disabled(model.busy)
+    }
+
+    private func configurationControls(_ surface: WallpaperSurface, name: String?) -> some View {
+        let rotation = model.state.rotation(surface)
+        let shared = model.state.usesDesktop(surface)
+        return VStack(alignment: .leading, spacing: 10) {
+            Toggle("Share Desktop configuration", isOn: Binding(
+                get: { model.state.usesDesktop(surface) },
+                set: { model.setSharedConfiguration($0, for: surface) }
+            ))
+            if let name { Text(name).font(.headline).lineLimit(1) }
+            if !shared {
+                Text(model.rotationStatus(surface) + " • Every \(rotation.profile.minutes) min")
+                    .foregroundStyle(.secondary).monospacedDigit()
+                HStack {
+                    Button("Configure \(surface.label)") { configuring = surface }
+                    Button(rotation.enabled ? "Pause Rotation" : "Start Rotation") { model.toggleRotation(for: surface) }
+                    Button("Next \(surface.label)") { model.nextWallpaper(for: surface) }
+                }
+            }
         }
     }
 

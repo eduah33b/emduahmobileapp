@@ -104,7 +104,9 @@ final class VaultAPI {
     func selection(profile: Profile, current: CurrentMedia?) async throws -> Selection {
         struct Envelope: Decodable { var data: Selection }
         let result: Envelope = try await request("wallpaper/next", body: profile.selectionFilters(current: current), method: "POST")
-        guard result.data.type == "image" else { throw AppFailure("The server selected media that is not a still image.") }
+        guard profile.media.accepts(result.data.wallpaperType) else {
+            throw AppFailure("MediaVault returned a file that doesn’t match the selected media type.")
+        }
         guard profile.sort != "random" || result.data.seed == profile.seed else {
             throw AppFailure("The server’s shuffle contract differs from this app. Check the MediaVault API deployment.")
         }
